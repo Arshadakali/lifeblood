@@ -1,7 +1,10 @@
 // Client-side API Service for LifeBlood
 // Connects to the Supabase Edge Function server with transparent LocalStorage fallbacks.
 
-const BASE_URL = "https://oiotcukqdooghcqoazby.supabase.co/functions/v1/server/make-server-bbdff639";
+const isLocal = typeof window !== "undefined" && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+const BASE_URL = isLocal 
+  ? "http://localhost:5000/api"
+  : "https://oiotcukqdooghcqoazby.supabase.co/functions/v1/server/make-server-bbdff639";
 
 // ===== Initial Mock Data for LocalStorage Fallback =====
 const INITIAL_DONORS = [
