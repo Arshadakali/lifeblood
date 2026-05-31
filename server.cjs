@@ -1,7 +1,9 @@
 // ========================================================
 // LifeBlood Database API Bridge (Node.js Express & MS SQL Server)
 // Connects to local SSMS / MS SQL Server and exposes HTTP endpoints.
+// Custom mapped to the user's specific BLOOD_DONATION schema.
 // ========================================================
+
 // Try to load .env manually if it exists
 const fs = require('fs');
 const path = require('path');
@@ -41,23 +43,16 @@ app.use(express.json());
 
 // ========================================================
 // ⚙️ MICROSOFT SQL SERVER CONFIGURATION
-// Customize these settings to match your SSMS local instance!
 // ========================================================
 const dbConfig = {
-  server: process.env.DB_SERVER || 'localhost', // e.g. 'localhost' or 'localhost\\SQLEXPRESS'
-  database: process.env.DB_DATABASE || 'lifeblood',
+  server: process.env.DB_SERVER || 'localhost',
+  database: process.env.DB_DATABASE || 'BLOOD_DONATION',
   options: {
-    encrypt: false, // Must be false for local SQL Server
-    trustServerCertificate: true // Must be true for local development
+    encrypt: false,
+    trustServerCertificate: true
   },
-  // --- AUTHENTICATION OPTIONS ---
-  // Option 1: SQL Server Authentication (Standard Login)
-  user: process.env.DB_USER || 'sa', // Change this to your SQL login username
-  password: process.env.DB_PASSWORD || 'your_password', // Change this to your SQL login password
-  
-  // Option 2: Windows Authentication (Trusted Connection)
-  // If you use Windows Authentication, you can install 'msnodesqlv8' npm package 
-  // and set the driver option, or configure your local 'sa' SQL user login in SSMS.
+  user: process.env.DB_USER || 'sa',
+  password: process.env.DB_PASSWORD || 'YourPassword123!',
 };
 
 // ========================================================
@@ -99,7 +94,7 @@ app.use((req, res, next) => {
 // 🔄 INTERNAL AUTO-AGGREGATOR & FIFO BUSINESS LOGIC
 // ========================================================
 
-// Automatically recalculates aggregate totals for a blood type and syncs with lb_inventory
+// Automatically recalculates aggregate totals for a blood type and syncs with Inventory
 async function syncBagsToInventory(bloodType) {
   try {
     const todayStr = new Date().toISOString().split('T')[0];
@@ -110,10 +105,10 @@ async function syncBagsToInventory(bloodType) {
       .input('today', sql.Date, todayStr)
       .query(`
         SELECT 
-          ISNULL(SUM(units), 0) as totalUnits,
-          MIN(expiryDate) as earliestExpiry
-        FROM lb_blood_bags
-        WHERE bloodType = @bloodType AND units > 0 AND expiryDate >= @today
+          ISNULL(SUM(Units), 0) as totalUnits,
+          MIN(ExpiryDate) as earliestExpiry
+        FROM BloodBag
+        WHERE BloodType = @bloodType AND Units > 0 AND ExpiryDate >= @today
       `);
       
     const totalUnits = result.recordset[0].totalUnits;
@@ -130,7 +125,7 @@ async function syncBagsToInventory(bloodType) {
     // 2. Check if inventory item already exists
     const checkRes = await pool.request()
       .input('bloodType', sql.NVarChar, bloodType)
-      .query('SELECT id FROM lb_inventory WHERE bloodType = @bloodType');
+      .query('SELECT Inventory_ID FROM Inventory WHERE BloodType = @bloodType');
       
     if (checkRes.recordset.length > 0) {
       // Update
@@ -138,7 +133,7 @@ async function syncBagsToInventory(bloodType) {
         .input('bloodType', sql.NVarChar, bloodType)
         .input('units', sql.Int, totalUnits)
         .input('expiry', sql.Date, earliestExpiry)
-        .query('UPDATE lb_inventory SET unitsAvailable = @units, expiryDate = @expiry WHERE bloodType = @bloodType');
+        .query('UPDATE Inventory SET UnitsAvailable = @units, ExpiryDate = @expiry WHERE BloodType = @bloodType');
     } else {
       // Insert
       const newId = Math.random().toString(36).substring(2, 11);
@@ -147,7 +142,7 @@ async function syncBagsToInventory(bloodType) {
         .input('bloodType', sql.NVarChar, bloodType)
         .input('units', sql.Int, totalUnits)
         .input('expiry', sql.Date, earliestExpiry)
-        .query('INSERT INTO lb_inventory (id, bloodType, unitsAvailable, expiryDate) VALUES (@id, @bloodType, @units, @expiry)');
+        .query('INSERT INTO Inventory (Inventory_ID, BloodType, UnitsAvailable, ExpiryDate) VALUES (@id, @bloodType, @units, @expiry)');
     }
     console.log(`⚙️ Sync aggregate complete for group ${bloodType}: Total stock is ${totalUnits} Units.`);
   } catch (err) {
@@ -168,10 +163,10 @@ async function deductBagsFIFO(bloodType, quantity) {
       .input('bloodType', sql.NVarChar, bloodType)
       .input('today', sql.Date, todayStr)
       .query(`
-        SELECT id, units, expiryDate 
-        FROM lb_blood_bags 
-        WHERE bloodType = @bloodType AND units > 0 AND expiryDate >= @today 
-        ORDER BY expiryDate ASC
+        SELECT BloodBag_ID, Units, ExpiryDate 
+        FROM BloodBag 
+        WHERE BloodType = @bloodType AND Units > 0 AND ExpiryDate >= @today 
+        ORDER BY ExpiryDate ASC
       `);
       
     let remainingToDeduct = quantity;
@@ -181,13 +176,13 @@ async function deductBagsFIFO(bloodType, quantity) {
     for (const bag of result.recordset) {
       if (remainingToDeduct <= 0) break;
       
-      if (bag.units <= remainingToDeduct) {
-        remainingToDeduct -= bag.units;
-        bagsToDelete.push(bag.id);
+      if (bag.Units <= remainingToDeduct) {
+        remainingToDeduct -= bag.Units;
+        bagsToDelete.push(bag.BloodBag_ID);
       } else {
-        const newUnits = bag.units - remainingToDeduct;
+        const newUnits = bag.Units - remainingToDeduct;
         remainingToDeduct = 0;
-        bagsToUpdate.push({ id: bag.id, units: newUnits });
+        bagsToUpdate.push({ id: bag.BloodBag_ID, units: newUnits });
       }
     }
     
@@ -197,7 +192,7 @@ async function deductBagsFIFO(bloodType, quantity) {
       await updateReq
         .input('id', sql.NVarChar, bag.id)
         .input('units', sql.Int, bag.units)
-        .query('UPDATE lb_blood_bags SET units = @units WHERE id = @id');
+        .query('UPDATE BloodBag SET Units = @units WHERE BloodBag_ID = @id');
     }
     
     // 3. Perform deletions (or set to 0)
@@ -205,7 +200,7 @@ async function deductBagsFIFO(bloodType, quantity) {
       const deleteReq = new sql.Request(transaction);
       await deleteReq
         .input('id', sql.NVarChar, bagId)
-        .query('DELETE FROM lb_blood_bags WHERE id = @id');
+        .query('DELETE FROM BloodBag WHERE BloodBag_ID = @id');
     }
     
     await transaction.commit();
@@ -221,16 +216,16 @@ async function deductBagsFIFO(bloodType, quantity) {
 }
 
 // ========================================================
-// 📡 HTTP REST API ENDPOINTS
+// 📡 HTTP REST API ENDPOINTS (Mapped to user's schema)
 // ========================================================
 
 // 1. GET Stats
 app.get('/api/stats', async (req, res) => {
   try {
-    const donors = await pool.request().query('SELECT COUNT(*) as cnt FROM lb_donors');
-    const donations = await pool.request().query('SELECT ISNULL(SUM(units), 0) as total FROM lb_donations');
-    const requests = await pool.request().query("SELECT COUNT(*) as cnt FROM lb_requests WHERE status = 'pending'");
-    const inventory = await pool.request().query('SELECT ISNULL(SUM(unitsAvailable), 0) as total FROM lb_inventory');
+    const donors = await pool.request().query('SELECT COUNT(*) as cnt FROM Donor');
+    const donations = await pool.request().query('SELECT ISNULL(SUM(Units), 0) as total FROM Donation');
+    const requests = await pool.request().query("SELECT COUNT(*) as cnt FROM Request WHERE Status = 'pending'");
+    const inventory = await pool.request().query('SELECT ISNULL(SUM(UnitsAvailable), 0) as total FROM Inventory');
     
     res.json({
       totalDonors: donors.recordset[0].cnt,
@@ -246,7 +241,7 @@ app.get('/api/stats', async (req, res) => {
 // 2. Donors CRUD
 app.get('/api/donors', async (req, res) => {
   try {
-    const result = await pool.request().query('SELECT * FROM lb_donors ORDER BY name ASC');
+    const result = await pool.request().query('SELECT Donor_ID as id, Name as name, BloodType as bloodType, Contact as contact, DOB as dob, Eligibility as eligibility FROM Donor ORDER BY Name ASC');
     res.json(result.recordset);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -270,7 +265,7 @@ app.post('/api/donors', async (req, res) => {
       .input('contact', sql.NVarChar, contact)
       .input('dob', sql.Date, dob)
       .input('eligibility', sql.NVarChar, eligibility || 'eligible')
-      .query('INSERT INTO lb_donors (id, name, bloodType, contact, dob, eligibility) VALUES (@id, @name, @bloodType, @contact, @dob, @eligibility)');
+      .query('INSERT INTO Donor (Donor_ID, Name, BloodType, Contact, DOB, Eligibility) VALUES (@id, @name, @bloodType, @contact, @dob, @eligibility)');
       
     // B. Automatically log a linked donation of 1 unit
     const newDonationId = Math.random().toString(36).substring(2, 11);
@@ -282,7 +277,7 @@ app.post('/api/donors', async (req, res) => {
       .input('hospitalId', sql.NVarChar, '1') // Default hospital
       .input('units', sql.Int, 1)
       .input('date', sql.Date, today)
-      .query('INSERT INTO lb_donations (id, donorId, hospitalId, units, date) VALUES (@id, @donorId, @hospitalId, @units, @date)');
+      .query('INSERT INTO Donation (Donation_ID, Donor_ID, Hospital_ID, Units, Date) VALUES (@id, @donorId, @hospitalId, @units, @date)');
       
     // C. Automatically create a physical Blood Bag
     const newBagId = `BAG-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
@@ -297,7 +292,7 @@ app.post('/api/donors', async (req, res) => {
       .input('units', sql.Int, 1)
       .input('donationDate', sql.Date, today)
       .input('expiryDate', sql.Date, expiry)
-      .query('INSERT INTO lb_blood_bags (id, bloodType, donorId, donorName, source, units, donationDate, expiryDate) VALUES (@id, @bloodType, @donorId, @donorName, @source, @units, @donationDate, @expiryDate)');
+      .query('INSERT INTO BloodBag (BloodBag_ID, BloodType, Donor_ID, DonorName, Source, Units, DonationDate, ExpiryDate) VALUES (@id, @bloodType, @donorId, @donorName, @source, @units, @donationDate, @expiryDate)');
       
     await transaction.commit();
     
@@ -314,7 +309,7 @@ app.post('/api/donors', async (req, res) => {
 // 3. Hospitals
 app.get('/api/hospitals', async (req, res) => {
   try {
-    const result = await pool.request().query('SELECT * FROM lb_hospitals');
+    const result = await pool.request().query('SELECT Hospital_ID as id, Name as name, Location as location, Contact as contact FROM Hospital');
     res.json(result.recordset);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -324,7 +319,7 @@ app.get('/api/hospitals', async (req, res) => {
 // 4. Requests CRUD
 app.get('/api/requests', async (req, res) => {
   try {
-    const result = await pool.request().query('SELECT * FROM lb_requests ORDER BY createdAt DESC');
+    const result = await pool.request().query('SELECT Request_ID as id, Hospital_ID as hospitalId, BloodType as bloodType, Quantity as quantity, Urgency as urgency, Status as status, CreatedAt as createdAt FROM Request ORDER BY CreatedAt DESC');
     res.json(result.recordset);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -336,7 +331,6 @@ app.post('/api/requests', async (req, res) => {
   const newId = Math.random().toString(36).substring(2, 11);
   
   try {
-    // New requests enter as pending by default
     await pool.request()
       .input('id', sql.NVarChar, newId)
       .input('hospitalId', sql.NVarChar, hospitalId)
@@ -344,7 +338,7 @@ app.post('/api/requests', async (req, res) => {
       .input('quantity', sql.Int, quantity)
       .input('urgency', sql.NVarChar, urgency || 'normal')
       .input('status', sql.NVarChar, 'pending')
-      .query('INSERT INTO lb_requests (id, hospitalId, bloodType, quantity, urgency, status) VALUES (@id, @hospitalId, @bloodType, @quantity, @urgency, @status)');
+      .query('INSERT INTO Request (Request_ID, Hospital_ID, BloodType, Quantity, Urgency, Status) VALUES (@id, @hospitalId, @bloodType, @quantity, @urgency, @status)');
       
     res.json({ id: newId, hospitalId, bloodType, quantity, urgency, status: 'pending' });
   } catch (err) {
@@ -360,7 +354,7 @@ app.put('/api/requests/:id', async (req, res) => {
     // 1. Fetch current status of this request
     const check = await pool.request()
       .input('id', sql.NVarChar, id)
-      .query('SELECT status, bloodType, quantity FROM lb_requests WHERE id = @id');
+      .query('SELECT Status, BloodType, Quantity FROM Request WHERE Request_ID = @id');
       
     if (check.recordset.length === 0) {
       return res.status(404).json({ error: "Request log not found" });
@@ -370,13 +364,13 @@ app.put('/api/requests/:id', async (req, res) => {
     
     // 2. Check for transition states
     // A. Transitioning from pending/rejected to APPROVED: Deduct stock FIFO!
-    if (updates.status === 'approved' && current.status !== 'approved') {
+    if (updates.status === 'approved' && current.Status !== 'approved') {
       // Perform FIFO stock deduction
-      await deductBagsFIFO(current.bloodType, current.quantity);
+      await deductBagsFIFO(current.BloodType, current.Quantity);
     }
     
     // B. Transitioning from APPROVED to pending/rejected: Replenish stock aggregate!
-    if (current.status === 'approved' && updates.status && updates.status !== 'approved') {
+    if (current.Status === 'approved' && updates.status && updates.status !== 'approved') {
       // To replenish, we create a name-linked procurement replenishment batch bag
       const newBagId = `BAG-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
       const today = new Date().toISOString().split('T')[0];
@@ -384,15 +378,15 @@ app.put('/api/requests/:id', async (req, res) => {
       
       await pool.request()
         .input('id', sql.NVarChar, newBagId)
-        .input('bloodType', sql.NVarChar, current.bloodType)
+        .input('bloodType', sql.NVarChar, current.BloodType)
         .input('source', sql.NVarChar, 'procurement')
-        .input('units', sql.Int, current.quantity)
+        .input('units', sql.Int, current.Quantity)
         .input('donationDate', sql.Date, today)
         .input('expiryDate', sql.Date, expiry)
         .input('supplier', sql.NVarChar, 'Replenishment Batch')
-        .query('INSERT INTO lb_blood_bags (id, bloodType, source, units, donationDate, expiryDate, supplier) VALUES (@id, @bloodType, @source, @units, @donationDate, @expiryDate, @supplier)');
+        .query('INSERT INTO BloodBag (BloodBag_ID, BloodType, Source, Units, DonationDate, ExpiryDate, Supplier) VALUES (@id, @bloodType, @source, @units, @donationDate, @expiryDate, @supplier)');
         
-      await syncBagsToInventory(current.bloodType);
+      await syncBagsToInventory(current.BloodType);
     }
     
     // 3. Update the request status
@@ -401,18 +395,18 @@ app.put('/api/requests/:id', async (req, res) => {
     
     if (updates.status) {
       request.input('status', sql.NVarChar, updates.status);
-      setClause.push('status = @status');
+      setClause.push('Status = @status');
     }
     if (updates.urgency) {
       request.input('urgency', sql.NVarChar, updates.urgency);
-      setClause.push('urgency = @urgency');
+      setClause.push('Urgency = @urgency');
     }
     
     if (setClause.length === 0) {
       return res.json({ message: "No updates provided" });
     }
     
-    await request.query(`UPDATE lb_requests SET ${setClause.join(', ')} WHERE id = @id`);
+    await request.query(`UPDATE Request SET ${setClause.join(', ')} WHERE Request_ID = @id`);
     res.json({ message: "Request updated successfully" });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -422,7 +416,7 @@ app.put('/api/requests/:id', async (req, res) => {
 app.delete('/api/requests/:id', async (req, res) => {
   const { id } = req.params;
   try {
-    await pool.request().input('id', sql.NVarChar, id).query('DELETE FROM lb_requests WHERE id = @id');
+    await pool.request().input('id', sql.NVarChar, id).query('DELETE FROM Request WHERE Request_ID = @id');
     res.json({ message: "Request log deleted successfully" });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -432,7 +426,7 @@ app.delete('/api/requests/:id', async (req, res) => {
 // 5. Inventory
 app.get('/api/inventory', async (req, res) => {
   try {
-    const result = await pool.request().query('SELECT * FROM lb_inventory ORDER BY bloodType ASC');
+    const result = await pool.request().query('SELECT Inventory_ID as id, BloodType as bloodType, UnitsAvailable as unitsAvailable, ExpiryDate as expiryDate FROM Inventory ORDER BY BloodType ASC');
     res.json(result.recordset);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -457,7 +451,7 @@ app.post('/api/inventory/adjust', async (req, res) => {
         .input('donationDate', sql.Date, today)
         .input('expiryDate', sql.Date, expiry)
         .input('supplier', sql.NVarChar, 'Red Cross Blood Services')
-        .query('INSERT INTO lb_blood_bags (id, bloodType, source, units, donationDate, expiryDate, supplier) VALUES (@id, @bloodType, @source, @units, @donationDate, @expiryDate, @supplier)');
+        .query('INSERT INTO BloodBag (BloodBag_ID, BloodType, Source, Units, DonationDate, ExpiryDate, Supplier) VALUES (@id, @bloodType, @source, @units, @donationDate, @expiryDate, @supplier)');
         
       await syncBagsToInventory(bloodType);
     } else if (amount < 0) {
@@ -473,12 +467,12 @@ app.post('/api/inventory/adjust', async (req, res) => {
 app.delete('/api/inventory/:id', async (req, res) => {
   const { id } = req.params;
   try {
-    const check = await pool.request().input('id', sql.NVarChar, id).query('SELECT bloodType FROM lb_inventory WHERE id = @id');
+    const check = await pool.request().input('id', sql.NVarChar, id).query('SELECT BloodType FROM Inventory WHERE Inventory_ID = @id');
     if (check.recordset.length > 0) {
-      const type = check.recordset[0].bloodType;
-      await pool.request().input('id', sql.NVarChar, id).query('DELETE FROM lb_inventory WHERE id = @id');
+      const type = check.recordset[0].BloodType;
+      await pool.request().input('id', sql.NVarChar, id).query('DELETE FROM Inventory WHERE Inventory_ID = @id');
       // Wipe associated bags
-      await pool.request().input('type', sql.NVarChar, type).query('DELETE FROM lb_blood_bags WHERE bloodType = @type');
+      await pool.request().input('type', sql.NVarChar, type).query('DELETE FROM BloodBag WHERE BloodType = @type');
     }
     res.json({ message: "Inventory group deleted" });
   } catch (err) {
@@ -489,16 +483,10 @@ app.delete('/api/inventory/:id', async (req, res) => {
 // 6. Detailed Blood Bags CRUD
 app.get('/api/bags', async (req, res) => {
   try {
-    const result = await pool.request().query('SELECT * FROM lb_blood_bags ORDER5 BY expiryDate ASC');
+    const result = await pool.request().query('SELECT BloodBag_ID as id, BloodType as bloodType, Donor_ID as donorId, DonorName as donorName, Source as source, Units as units, DonationDate as donationDate, ExpiryDate as expiryDate, Supplier as supplier FROM BloodBag ORDER BY ExpiryDate ASC');
     res.json(result.recordset);
   } catch (err) {
-    // Correct fallback syntax
-    try {
-      const res2 = await pool.request().query('SELECT * FROM lb_blood_bags ORDER BY expiryDate ASC');
-      res.json(res2.recordset);
-    } catch (e2) {
-      res.status(500).json({ error: err.message });
-    }
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -516,7 +504,7 @@ app.post('/api/bags', async (req, res) => {
       .input('units', sql.Int, units)
       .input('donationDate', sql.Date, donationDate)
       .input('expiryDate', sql.Date, expiryDate)
-      .query('INSERT INTO lb_blood_bags (id, bloodType, source, donorName, supplier, units, donationDate, expiryDate) VALUES (@id, @bloodType, @source, @donorName, @supplier, @units, @donationDate, @expiryDate)');
+      .query('INSERT INTO BloodBag (BloodBag_ID, BloodType, Source, DonorName, Supplier, Units, DonationDate, ExpiryDate) VALUES (@id, @bloodType, @source, @donorName, @supplier, @units, @donationDate, @expiryDate)');
       
     await syncBagsToInventory(bloodType);
     res.json({ id: newId, bloodType, source, donorName, supplier, units, donationDate, expiryDate });
@@ -530,17 +518,17 @@ app.put('/api/bags/:id', async (req, res) => {
   const { units, expiryDate } = req.body;
   
   try {
-    const check = await pool.request().input('id', sql.NVarChar, id).query('SELECT bloodType FROM lb_blood_bags WHERE id = @id');
+    const check = await pool.request().input('id', sql.NVarChar, id).query('SELECT BloodType FROM BloodBag WHERE BloodBag_ID = @id');
     if (check.recordset.length === 0) {
       return res.status(404).json({ error: "Physical bag not found" });
     }
     
-    const type = check.recordset[0].bloodType;
+    const type = check.recordset[0].BloodType;
     await pool.request()
       .input('id', sql.NVarChar, id)
       .input('units', sql.Int, units)
       .input('expiryDate', sql.Date, expiryDate)
-      .query('UPDATE lb_blood_bags SET units = @units, expiryDate = @expiryDate WHERE id = @id');
+      .query('UPDATE BloodBag SET Units = @units, ExpiryDate = @expiryDate WHERE BloodBag_ID = @id');
       
     await syncBagsToInventory(type);
     res.json({ message: "Physical bag updated successfully" });
@@ -552,10 +540,10 @@ app.put('/api/bags/:id', async (req, res) => {
 app.delete('/api/bags/:id', async (req, res) => {
   const { id } = req.params;
   try {
-    const check = await pool.request().input('id', sql.NVarChar, id).query('SELECT bloodType FROM lb_blood_bags WHERE id = @id');
+    const check = await pool.request().input('id', sql.NVarChar, id).query('SELECT BloodType FROM BloodBag WHERE BloodBag_ID = @id');
     if (check.recordset.length > 0) {
-      const type = check.recordset[0].bloodType;
-      await pool.request().input('id', sql.NVarChar, id).query('DELETE FROM lb_blood_bags WHERE id = @id');
+      const type = check.recordset[0].BloodType;
+      await pool.request().input('id', sql.NVarChar, id).query('DELETE FROM BloodBag WHERE BloodBag_ID = @id');
       await syncBagsToInventory(type);
     }
     res.json({ message: "Physical bag discarded successfully" });
@@ -567,7 +555,7 @@ app.delete('/api/bags/:id', async (req, res) => {
 // 7. Donations Logs
 app.get('/api/donations', async (req, res) => {
   try {
-    const result = await pool.request().query('SELECT * FROM lb_donations ORDER BY date DESC');
+    const result = await pool.request().query('SELECT Donation_ID as id, Donor_ID as donorId, Hospital_ID as hospitalId, Units as units, Date as date FROM Donation ORDER BY Date DESC');
     res.json(result.recordset);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -584,7 +572,7 @@ app.post('/api/donations', async (req, res) => {
       .input('hospitalId', sql.NVarChar, hospitalId)
       .input('units', sql.Int, units)
       .input('date', sql.Date, date)
-      .query('INSERT INTO lb_donations (id, donorId, hospitalId, units, date) VALUES (@id, @donorId, @hospitalId, @units, @date)');
+      .query('INSERT INTO Donation (Donation_ID, Donor_ID, Hospital_ID, Units, Date) VALUES (@id, @donorId, @hospitalId, @units, @date)');
     res.json({ id: newId, donorId, hospitalId, units, date });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -601,7 +589,7 @@ app.put('/api/donations/:id', async (req, res) => {
       .input('hospitalId', sql.NVarChar, hospitalId)
       .input('units', sql.Int, units)
       .input('date', sql.Date, date)
-      .query('UPDATE lb_donations SET donorId = @donorId, hospitalId = @hospitalId, units = @units, date = @date WHERE id = @id');
+      .query('UPDATE Donation SET Donor_ID = @donorId, Hospital_ID = @hospitalId, Units = @units, Date = @date WHERE Donation_ID = @id');
     res.json({ message: "Donation log entry updated" });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -611,7 +599,7 @@ app.put('/api/donations/:id', async (req, res) => {
 app.delete('/api/donations/:id', async (req, res) => {
   const { id } = req.params;
   try {
-    await pool.request().input('id', sql.NVarChar, id).query('DELETE FROM lb_donations WHERE id = @id');
+    await pool.request().input('id', sql.NVarChar, id).query('DELETE FROM Donation WHERE Donation_ID = @id');
     res.json({ message: "Donation record deleted" });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -621,7 +609,7 @@ app.delete('/api/donations/:id', async (req, res) => {
 // 8. Staff Management
 app.get('/api/staff', async (req, res) => {
   try {
-    const result = await pool.request().query('SELECT * FROM lb_staff ORDER BY name ASC');
+    const result = await pool.request().query('SELECT Staff_ID as id, Name as name, Role as role, Department as department, Salary as salary FROM Staff ORDER BY Name ASC');
     res.json(result.recordset);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -638,7 +626,7 @@ app.post('/api/staff', async (req, res) => {
       .input('role', sql.NVarChar, role)
       .input('department', sql.NVarChar, department)
       .input('salary', sql.Int, salary)
-      .query('INSERT INTO lb_staff (id, name, role, department, salary) VALUES (@id, @name, @role, @department, @salary)');
+      .query('INSERT INTO Staff (Staff_ID, Name, Role, Department, Salary) VALUES (@id, @name, @role, @department, @salary)');
     res.json({ id: newId, name, role, department, salary });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -655,18 +643,8 @@ app.put('/api/staff/:id', async (req, res) => {
       .input('role', sql.NVarChar, role)
       .input('department', sql.NVarChar, department)
       .input('salary', sql.Int, salary)
-      .query('UPDATE lb_staff SET name = @name, role = @role, department = @department, salary = @salary WHERE id = @id');
+      .query('UPDATE Staff SET Name = @name, Role = @role, Department = @department, Salary = @salary WHERE Staff_ID = @id');
     res.json({ message: "Staff record updated" });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.delete('/api/staff/:id', async (req, res) => {
-  const { id } = req.params;
-  try {
-    await pool.request().input('id', sql.NVarChar, id).query('DELETE FROM lb_staff WHERE id = @id');
-    res.json({ message: "Staff record removed" });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
